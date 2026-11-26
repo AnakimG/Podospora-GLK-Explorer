@@ -11,6 +11,7 @@ from utils import (
     generate_cached_summary,
     get_category_description,
     get_category_graph,
+    get_document_details,
     get_entity_cooccurrences,
     get_entity_graph,
     get_full_graph,
@@ -66,14 +67,65 @@ clickable_summary = st.components.v2.component(
 
         const container = parentElement.querySelector("#summary");
 
+        // Toujours actualiser la référence vers la fonction Streamlit
+        container._latestSetTriggerValue = setTriggerValue;
+
+        // Installer l'écouteur une seule fois
+        if (!container._clickHandler) {
+
+            container._clickHandler = (event) => {
+
+                const button = event.target.closest("button.ne-link");
+
+                if (!button || !container.contains(button)) {
+                    return;
+                }
+
+                event.preventDefault();
+                event.stopPropagation();
+
+                const clickEvent = {
+                    entity: button.dataset.entity,
+                    event_id: `${Date.now()}-${Math.random()}`
+                };
+
+                console.log("CLICK DETECTED");
+                console.log("Entity:", clickEvent.entity);
+                console.log("Using latest setTriggerValue");
+
+                container._latestSetTriggerValue(
+                    "entity_click",
+                    clickEvent
+                );
+            };
+
+            container.addEventListener(
+                "click",
+                container._clickHandler
+            );
+        }
+
         const summary = data?.summary ?? "";
         const entities = data?.entities ?? [];
 
+        console.log("COMPONENT RENDER");
+        console.log("Summary:", summary.substring(0, 50));
+
+        // Réinitialiser le contenu du résumé
         container.innerHTML = "";
 
         if (!entities.length) {
             container.textContent = summary;
-            return;
+
+            return () => {
+                container.removeEventListener(
+                    "click",
+                    container._clickHandler
+                );
+
+                delete container._clickHandler;
+                delete container._latestSetTriggerValue;
+            };
         }
 
         // Les entités les plus longues passent en premier
@@ -87,7 +139,10 @@ clickable_summary = st.components.v2.component(
         const pattern = new RegExp(
             "(?<![a-zA-Z0-9])(" +
             sortedEntities
-                .map(e => escapeRegex(e) + (e.toLowerCase().endsWith("s") ? "" : "s?"))
+                .map(e =>
+                    escapeRegex(e) +
+                    (e.toLowerCase().endsWith("s") ? "" : "s?")
+                )
                 .join("|") +
             ")(?![a-zA-Z0-9])",
             "gi"
@@ -109,32 +164,31 @@ clickable_summary = st.components.v2.component(
 
             const text = match[0];
 
-            const canonicalEntity = sortedEntities.find(
-                entity => {
-                    const e = entity.toLowerCase();
-                    const t = text.toLowerCase();
-                    return e === t || (!e.endsWith("s") && e + "s" === t);
-                }
-            );
+            // Retrouver le nom canonique de l'entité
+            const canonicalEntity = sortedEntities.find(entity => {
+                const e = entity.toLowerCase();
+                const t = text.toLowerCase();
 
+                return (
+                    e === t ||
+                    (!e.endsWith("s") && e + "s" === t)
+                );
+            });
+
+            // Créer le bouton cliquable
             const button = document.createElement("button");
 
+            button.type = "button";
             button.className = "ne-link";
             button.textContent = text;
-
-            button.onclick = () => {
-                setTriggerValue(
-                    "entity_click",
-                    canonicalEntity
-                );
-            };
+            button.dataset.entity = canonicalEntity;
 
             container.appendChild(button);
 
             lastIndex = pattern.lastIndex;
         }
 
-        // Texte restant
+        // Ajouter le texte restant
         if (lastIndex < summary.length) {
             container.appendChild(
                 document.createTextNode(
@@ -142,6 +196,17 @@ clickable_summary = st.components.v2.component(
                 )
             );
         }
+
+        // Nettoyage lorsque le composant est démonté
+        return () => {
+            container.removeEventListener(
+                "click",
+                container._clickHandler
+            );
+
+            delete container._clickHandler;
+            delete container._latestSetTriggerValue;
+        };
     }
     """
 )
@@ -174,8 +239,6 @@ if "selected_category" not in st.session_state:
     st.session_state.selected_category = None
 if "show_narrative" not in st.session_state:
     st.session_state.show_narrative = False
-if "current_summary" not in st.session_state:
-    st.session_state.current_summary = None
 if "opened_node_ids" not in st.session_state:
     st.session_state.opened_node_ids = []
 
@@ -292,7 +355,7 @@ if not st.session_state.explore_entities:
                                     use_container_width=True,
                                 ):
                                     st.session_state.explore_entities = True
-                                    st.session_state.pending_selected_entity = entity_name
+                                    st.session_state.entity_selector = entity_name
                                     if "opened_normalized_entities" not in st.session_state:
                                         st.session_state.opened_normalized_entities = []
                                     if entity_name not in st.session_state.opened_normalized_entities:
@@ -306,7 +369,7 @@ if not st.session_state.explore_entities:
 
     
 
-# Affichage description des categories 
+# Affichage description des categories, cette section n'est pas dans le col_graph donc pas à l'intérieur du else st.session_state.selected_category de la section col_category 
     if st.session_state.selected_category is not None:
 
         category = st.session_state.selected_category
@@ -397,12 +460,7 @@ if not st.session_state.explore_entities:
         ):
             st.session_state.selected_category = None
             st.session_state.opened_normalized_entities = []
-            st.session_state.opened_documents = []
-            st.session_state.opened_authors = []
-            st.session_state.opened_statements = []
             st.rerun()
-
-
 
 
 # --------------------------------------------------------------------------------------------------
@@ -412,45 +470,54 @@ if not st.session_state.explore_entities:
         st.session_state.opened_node_ids = []
         st.session_state.explore_entities = True
         st.session_state.opened_normalized_entities = []
-        st.session_state.opened_documents = []
-        st.session_state.opened_authors = []
-        st.session_state.opened_statements = []
         if "prev_entity" in st.session_state:
             del st.session_state.prev_entity
         st.rerun()
 
-else:
+if st.session_state.explore_entities:
     if st.button("Back to global graph"):
         st.session_state.explore_entities = False
         st.session_state.opened_normalized_entities = []
-        st.session_state.opened_documents = []
-        st.session_state.opened_authors = []
-        st.session_state.opened_statements = []
+        st.session_state.opened_node_ids = []
         st.rerun()
 
     entities = get_normalized_entities()
+
+    # Initialize entity selector state
+    if "entity_selector" not in st.session_state:
+        st.session_state.entity_selector = entities[0] if entities else None
     
-    if "pending_selected_entity" in st.session_state:
-        pending = st.session_state.pending_selected_entity
-
-        if pending in entities:
-            st.session_state.entity_selector = pending
-
-        del st.session_state.pending_selected_entity
-
-    selected_entity = st.selectbox(
-        "Select a normalized entity to explore", entities, key="entity_selector"
+    # Initial entity selector: controls the graph root
+    st.selectbox(
+        "Select a normalized entity to explore",
+        entities,
+        key="entity_selector"
     )
 
-    # Reset exploration graph if the selected entity changed via the selector to provide a fresh start
-    if "prev_entity" in st.session_state and st.session_state.prev_entity != selected_entity:
+    graph_root_entity = st.session_state.entity_selector
+    
+    if "prev_entity" not in st.session_state:
+        st.session_state.prev_entity = graph_root_entity
+    
+    if "narrative_entity" not in st.session_state:
+        st.session_state.narrative_entity = graph_root_entity
+
+    print("Current graph root entity:", graph_root_entity)
+    # Reset the graph only when the graph root changes 
+    if st.session_state.prev_entity != graph_root_entity:
         st.session_state.opened_node_ids = []
         st.session_state.opened_normalized_entities = []
-        st.session_state.opened_documents = []
-        st.session_state.opened_authors = []
-        st.session_state.opened_statements = []
+        st.session_state.prev_entity = graph_root_entity
+        st.session_state.narrative_entity = graph_root_entity
+        st.session_state.show_narrative = False
 
-    st.session_state.prev_entity = selected_entity
+    # Handle a Normalized Entity selected from the narrative summary or co-occurrence section
+    if "pending_narrative_entity" in st.session_state:
+        st.session_state.narrative_entity = (
+            st.session_state.pending_narrative_entity
+        )
+        del st.session_state.pending_narrative_entity
+
 
     col_graph, col_summary = st.columns([5, 2])
 
@@ -460,24 +527,17 @@ else:
         if st.button("Clear exploration graph", key="clear_exploration_graph"):
             st.session_state.opened_node_ids = []
             st.session_state.opened_normalized_entities = []
-            st.session_state.opened_documents = []
-            st.session_state.opened_authors = []
-            st.session_state.opened_statements = []
+            st.session_state.show_narrative = False
+            st.session_state.narrative_entity = graph_root_entity
             st.rerun()
 
         entity_values = list(
             dict.fromkeys(
-                [selected_entity]
+                [graph_root_entity]
                 + st.session_state.get("opened_normalized_entities", [])
             )
         )
 
-        # result = get_entity_graph(
-        #     entity_values,
-        #     document_ids=st.session_state.get("opened_documents", []),
-        #     author_values=st.session_state.get("opened_authors", []),
-        #     statement_values=st.session_state.get("opened_statements", []),
-        # )
         result = get_entity_graph(
         entity_values,
         expanded_node_ids=st.session_state.get("opened_node_ids", [])
@@ -499,81 +559,184 @@ else:
         VG.set_legend(nodes=legend)
         VG.show_legend(True)
 
-        widget = VG.render_widget(
-            width="100%",
-            height="700px",
-        )
 
-        widget.on_node_event("click", on_node_click)
-        widget.on_node_event("double_click", on_node_expand)
+        # Initialize graph widget version
+        if "graph_widget_version" not in st.session_state:
+            st.session_state.graph_widget_version = 0
 
-        display_widget(
-            widget,
-            key=f"document_neighborhood_{selected_entity}",
-        )   
+        # Check whether a Statement selection was requested
+        selecting_statement = "pending_statement_id" in st.session_state
 
-    statements = get_statements(selected_entity)
+        widget = VG.render_widget(width="100%", height="700px")
 
-    with col_summary:
-        st.subheader("Graph-based narrative of knowledge statements")
+        print("=== BEFORE WIDGET RENDER ===")
+        print("Pending statement:", st.session_state.get("pending_statement_id"))
+        print("Last processed event:", st.session_state.get("last_processed_graph_event"))
+        print("Opened nodes:", st.session_state.get("opened_node_ids"))
+        print("Current selection:", widget.selected)
 
-        # Reset narrative if entity changed
-        if st.session_state.get("narrative_entity") != selected_entity:
-            st.session_state.show_narrative = False
-            st.session_state.narrative_entity = selected_entity
+        # Select a Statement node requested from a statement card
+        if selecting_statement:
+            statement_id = st.session_state.pending_statement_id
 
-        if st.button("Generate Graph-based Narrative"):
-            st.session_state.show_narrative = True
+            # Create a fresh widget instance to discard stale browser selection
+            st.session_state.graph_widget_version += 1
 
-        if st.session_state.get("show_narrative"):
-            if selected_entity == "het-s":
-                summary = (
-                    "In the fungus Podospora anserina, the het-s allele encodes the HET-S "
-                    "protein, which controls heterokaryon incompatibility and mediates "
-                    "non-self recognition leading to programmed cytotoxicity. Structurally, "
-                    "HET-S comprises an N-terminal alpha-helical HeLo domain and a C-terminal "
-                    "prion-forming domain (PFD). Activation occurs when HET-S undergoes a "
-                    "trans-conformation, often templated by the [Het-s] prion or the adjacent "
-                    "gene product NWD2, causing the PFD to adopt a beta-solenoid amyloid fold. "
-                    "This conformational change triggers HET-S to relocate to the cell "
-                    "membrane, where it oligomerizes and forms pores that disrupt membrane "
-                    "integrity and induce toxicity. The process shares propagation mechanisms "
-                    "with mammalian prions and is linked to meiotic drive, with high-resolution "
-                    "structural data confirming the amyloid nature of the protein."
-                )
-            else:
-                summary_texts = [item["statement"] for item in statements]
-                with st.spinner("Generating narrative..."):
-                    summary = generate_cached_summary(
-                        selected_entity,
-                        summary_texts
-                    )
-
-            st.subheader("Graph-based narrative")
-
-            # Session à revoir pour gérer les clicks
-            result_summary = clickable_summary(
-                data={
-                    "summary": summary,
-                    "entities": entities,
-                },
-                key="clickable_summary",
-                on_entity_click_change=lambda: None,
+            widget.selected = type(widget.selected)(
+                nodeIds=[str(statement_id)],
+                relationshipIds=[]
             )
 
-            if result_summary.entity_click:
-                clicked_entity = result_summary.entity_click
+            print("Programmatic selection:", widget.selected)
 
-                if "opened_normalized_entities" not in st.session_state:
-                    st.session_state.opened_normalized_entities = []
+            # Reset previous event tracking
+            st.session_state.last_processed_graph_event = None
 
-                if clicked_entity not in st.session_state.opened_normalized_entities:
-                    st.session_state.opened_normalized_entities.append(
-                        clicked_entity
+            del st.session_state.pending_statement_id
+
+
+        # Display graph with a versioned key
+        widget_key = (
+            f"document_neighborhood_{graph_root_entity}_"
+            f"{st.session_state.graph_widget_version}"
+        )
+
+        display_widget(widget, key=widget_key)
+
+        print("=== AFTER WIDGET RENDER ===")
+        print("Last event:", widget.last_event)
+        print("Current selection:", widget.selected)
+
+
+        # Read the last interaction event
+        event = widget.last_event
+
+        if event is not None:
+
+            event_key = (event.type, str(event.id))
+
+            # Ignore previous events when selecting a Statement programmatically
+            if not selecting_statement and event_key != st.session_state.get(
+                "last_processed_graph_event"
+            ):
+
+                st.session_state.last_processed_graph_event = event_key
+
+                print("Widget event:", event.type, event.id)
+
+                # Retrieve the corresponding node
+                node = next(
+                    (n for n in VG.nodes if str(n.id) == str(event.id)),
+                    None
+                )
+
+                if node is not None:
+
+                    # Simple click: update the narrative entity
+                    if event.type == "node_click":
+                        on_node_click(node)
+
+                        if "pending_narrative_entity" in st.session_state:
+                            st.rerun()
+
+                    # Double click: expand the neighborhood
+                    elif event.type == "node_double_click":
+                        node_id = str(node.id)
+
+                        if node_id not in st.session_state.get("opened_node_ids", []):
+                            on_node_expand(node)
+                            st.rerun()
+
+
+    # Handle sidebar content based on whether a document or a normalized entity is selected
+    with col_summary:
+        if "selected_document_id" in st.session_state:
+            doc_id = st.session_state.selected_document_id
+            doc_details = get_document_details(doc_id)
+            
+            if doc_details:
+                st.subheader("Document Details")
+                st.markdown(f"**Title:** {doc_details['title']}")
+                if doc_details['doi']:
+                    doi_val = doc_details['doi'].strip()
+                    doi_url = doi_val if doi_val.startswith(("http://", "https://")) else f"https://doi.org/{doi_val}"
+                    st.markdown(f"[Open article via DOI ↗]({doi_url})")
+                
+                st.divider()
+                st.markdown("#### Related Documents")
+                if doc_details['related']:
+                    for rel in doc_details['related']:
+                        with st.container(border=True):
+                            st.markdown(f"**{rel['title']}**")
+                            st.caption(f"Linked via: {rel['reason']}")
+                            if rel['doi']:
+                                rel_doi_val = rel['doi'].strip()
+                                rel_doi_url = rel_doi_val if rel_doi_val.startswith(("http://", "https://")) else f"https://doi.org/{rel_doi_val}"
+                                st.markdown(f"[DOI ↗]({rel_doi_url})")
+                else:
+                    st.info("No related documents found.")
+            else:
+                st.error("Document details not found.")
+        else:
+            narrative_entity = st.session_state.narrative_entity
+            statements = get_statements(narrative_entity)
+            st.subheader(f"Graph-based narrative: {narrative_entity}")
+            
+            if st.button("Generate Graph-based Narrative"):
+                st.session_state.show_narrative = True
+            
+            if st.session_state.show_narrative:
+                if narrative_entity == "het-s":
+                    summary = (
+                        "In the fungus Podospora anserina, the het-s allele encodes the HET-S "
+                        "protein, which controls heterokaryon incompatibility and mediates "
+                        "non-self recognition leading to programmed cytotoxicity. Structurally, "
+                        "HET-S comprises an N-terminal alpha-helical HeLo domain and a C-terminal "
+                        "prion-forming domain (PFD). Activation occurs when HET-S undergoes a "
+                        "trans-conformation, often templated by the [Het-s] prion or the adjacent "
+                        "gene product NWD2, causing the PFD to adopt a beta-solenoid amyloid fold. "
+                        "This conformational change triggers HET-S to relocate to the cell "
+                        "membrane, where it oligomerizes and forms pores that disrupt membrane "
+                        "integrity and induce toxicity. The process shares propagation mechanisms "
+                        "with mammalian prions and is linked to meiotic drive, with high-resolution "
+                        "structural data confirming the amyloid nature of the protein."
                     )
+                else:
+                    summary_texts = [item["statement"] for item in statements]
+                    with st.spinner("Generating narrative..."):
+                        summary = generate_cached_summary(
+                            narrative_entity,
+                            summary_texts
+                        )
+                
+                result_summary = clickable_summary(
+                    data={
+                        "summary": summary,
+                        "entities": entities,
+                    },
+                    key="clickable_summary",
+                    on_entity_click_change=lambda: None,
+                )
+                
+                click_event = result_summary.entity_click
+                if click_event:
+                    clicked_entity = click_event.get("entity")
+                    event_id = click_event.get("event_id")
+                    
+                    if event_id != st.session_state.get("last_click_event_id"):
+                        st.session_state.last_click_event_id = event_id
+                        
+                        if "opened_normalized_entities" not in st.session_state:
+                            st.session_state.opened_normalized_entities = []
+                        
+                        if clicked_entity not in st.session_state.opened_normalized_entities:
+                            st.session_state.opened_normalized_entities.append(clicked_entity)
+                        
+                        st.rerun()
 
-                st.rerun()
-
+    # Ensure narrative_entity and statements are defined for the sections below
+    narrative_entity = st.session_state.narrative_entity
+    statements = get_statements(narrative_entity)
 
 # --------------------------------------------------------------------------------------------------
 # KNOWLEDGE STATEMENTS
@@ -583,15 +746,15 @@ else:
 
     st.caption(
         f"{len(statements)} statements associated with "
-        f"**{selected_entity}**"
+        f"**{narrative_entity}**"
     )
 
     # Number of statements displayed initially
     BATCH_SIZE = 5
 
     # Reset the visible count when the selected entity changes
-    if st.session_state.get("statements_entity") != selected_entity:
-        st.session_state.statements_entity = selected_entity
+    if st.session_state.get("statements_entity") != narrative_entity:
+        st.session_state.statements_entity = narrative_entity
         st.session_state.visible_statements = BATCH_SIZE
 
     visible_count = st.session_state.get(
@@ -607,10 +770,22 @@ else:
             # Main scientific statement
             st.markdown(item["statement"] or "*Statement unavailable*")
 
-            # Source article
-            title = item["title"] or "Untitled article"
-            st.caption(f"Source: {title}")
+            col_source, col_button = st.columns([4, 1])
 
+            with col_source:
+                # Source article
+                title = item["title"] or "Untitled article"
+                st.caption(f"Source: {title}")
+            with col_button:
+                if st.button(
+                    "Show in graph",
+                    key=f"show_statement_{item['statement_id']}",
+                    help="Highlight this statement in the graph",
+                    use_container_width=True,
+                ):
+                    st.session_state.pending_statement_id = item["statement_id"]
+                    st.rerun()
+                    
             # DOI link
             doi = item["doi"]
 
@@ -652,10 +827,10 @@ else:
 
     st.caption(
         f"Explore normalized entities that co-occur with "
-        f"**{selected_entity}** in the same scientific articles."
+        f"**{narrative_entity}** in the same scientific articles."
     )
 
-    cooccurrences = get_entity_cooccurrences(selected_entity)
+    cooccurrences = get_entity_cooccurrences(narrative_entity)
 
     if not cooccurrences:
         st.info("No co-occurrences found for this entity.")
@@ -683,7 +858,7 @@ else:
         ]
 
         # Reset selection if the selected association is no longer available
-        association_key = f"cooccurrence_selected_{selected_entity}"
+        association_key = f"cooccurrence_selected_{narrative_entity}"
 
         available_entities = {
             item["entity"] for item in filtered_cooccurrences
@@ -709,7 +884,7 @@ else:
             "Articles with selected entity",
             len({
                 article["doi"] or article["title"]
-                for article in get_statements(selected_entity)
+                for article in get_statements(narrative_entity)
             }),
         )
 
@@ -743,7 +918,7 @@ else:
                         with col_select:
                             if st.button(
                                 entity,
-                                key=f"cooccurrence_{selected_entity}_{entity}",
+                                key=f"cooccurrence_{narrative_entity}_{entity}",
                                 type="primary" if is_selected else "secondary",
                                 use_container_width=True,
                             ):
@@ -753,7 +928,7 @@ else:
                         with col_add:
                             if st.button(
                                 "➕",
-                                key=f"add_to_graph_{selected_entity}_{entity}",
+                                key=f"add_to_graph_{narrative_entity}_{entity}",
                                 help="Add this entity and its neighborhood to the graph",
                                 use_container_width=True,
                             ):
@@ -777,13 +952,13 @@ else:
         with col_articles:
             if selected_association:
                 shared_articles = get_shared_articles(
-                    selected_entity,
+                    narrative_entity,
                     selected_association,
                 )
 
                 st.markdown("#### Shared articles")
                 st.markdown(
-                    f"**{selected_entity}** ↔ "
+                    f"**{narrative_entity}** ↔ "
                     f"**{selected_association}**"
                 )
 

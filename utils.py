@@ -9,15 +9,15 @@ from summarizer import generate_summary
 
 load_dotenv()
 
-# uri = st.secrets["NEO4J_URI"]
-# username = st.secrets["NEO4J_USERNAME"]
-# password = st.secrets["NEO4J_PASSWORD"]
-# database = st.secrets["NEO4J_DATABASE"]
+uri = st.secrets["NEO4J_URI"]
+username = st.secrets["NEO4J_USERNAME"]
+password = st.secrets["NEO4J_PASSWORD"]
+database = st.secrets["NEO4J_DATABASE"]
 
-uri = st.secrets["NEO4J_URI_AURA"]
-username = st.secrets["NEO4J_USERNAME_AURA"]
-password = st.secrets["NEO4J_PASSWORD_AURA"]
-database = st.secrets["NEO4J_DATABASE_AURA"]
+# uri = st.secrets["NEO4J_URI_AURA"]
+# username = st.secrets["NEO4J_USERNAME_AURA"]
+# password = st.secrets["NEO4J_PASSWORD_AURA"]
+# database = st.secrets["NEO4J_DATABASE_AURA"]
 
 
 
@@ -104,6 +104,7 @@ def get_statements(entity_value):
           (n:NormalizedEntity {value: $value})
 
     RETURN DISTINCT
+        elementId(s) AS statement_id,
         s.value AS statement,
         d.title AS title,
         d.doi AS doi
@@ -115,7 +116,8 @@ def get_statements(entity_value):
         result = session.run(query, value=entity_value)
 
         return [
-            {
+            {   
+                "statement_id": record["statement_id"],
                 "statement": record["statement"],
                 "title": record["title"],
                 "doi": record["doi"],
@@ -124,15 +126,8 @@ def get_statements(entity_value):
         ]
 
 
-@st.cache_resource(ttl=3600)
-def get_entity_graph(
-    entity_values,
-    expanded_node_ids=None
-):
-    """
-    Fetch the initial entity graph and expand the
-    direct neighborhood of double-clicked nodes.
-    """
+# @st.cache_resource(ttl=3600)
+def get_entity_graph(entity_values, expanded_node_ids=None):
 
     expanded_node_ids = expanded_node_ids or []
 
@@ -144,17 +139,56 @@ def get_entity_graph(
 
     WHERE ne.value IN $entity_values
 
-    // Retrieve authors associated with documents
     OPTIONAL MATCH (a:Author)-[w:WROTE]->(d)
-
-    // Retrieve direct neighbors of expanded nodes
-    OPTIONAL MATCH (expanded)-[r]-(neighbor)
-    WHERE elementId(expanded) IN $expanded_node_ids
 
     RETURN
         d, c, s, m, e, n, ne,
         a, w,
-        expanded, r, neighbor
+        null AS expanded,
+        null AS r,
+        null AS neighbor
+
+    UNION
+
+    // Direct neighborhood of expanded nodes
+    MATCH (expanded)-[r]-(neighbor)
+
+    WHERE elementId(expanded) IN $expanded_node_ids
+
+    RETURN
+        null AS d,
+        null AS c,
+        null AS s,
+        null AS m,
+        null AS e,
+        null AS n,
+        null AS ne,
+        null AS a,
+        null AS w,
+        expanded,
+        r,
+        neighbor
+
+    UNION
+
+    // Expanded path for Document nodes to NormalizedEntities
+    MATCH (expanded:Document)-[c:CONTAINS]->(s:Statement)-[m:MENTIONS]->(e:Entity)-[n:NORMALIZED_TO]->(ne:NormalizedEntity)
+
+    WHERE elementId(expanded) IN $expanded_node_ids
+
+    RETURN
+        expanded AS d,
+        c,
+        s,
+        m,
+        e,
+        n,
+        ne,
+        null AS a,
+        null AS w,
+        null AS expanded,
+        null AS r,
+        null AS neighbor
     """
 
     return driver.execute_query(
@@ -164,35 +198,6 @@ def get_entity_graph(
         database_=database,
         routing_=RoutingControl.READ,
     )
-
-# @st.cache_resource(ttl=3600)
-# def get_entity_graph(entity_values, document_ids=None, author_values=None, statement_values=None):
-#     """Fetch the graph data for the given normalized entity values, document IDs, author names, and statement values from the Neo4j database."""
-
-#     document_ids = document_ids or []
-#     author_values = author_values or []
-#     statement_values = statement_values or []
-
-#     query = """
-#     MATCH (d:Document)-[c:CONTAINS]->(s:Statement)-[m:MENTIONS]->(e:Entity)-[n:NORMALIZED_TO]->(ne:NormalizedEntity)
-#     WHERE ne.value IN $entity_values
-#        OR elementId(d) IN $document_ids
-#        OR EXISTS { MATCH (a:Author)-[:WROTE]->(d) WHERE a.name IN $author_values }
-#        OR EXISTS { MATCH (d)-[:CONTAINS]->(s_seed:Statement) WHERE s_seed.value IN $statement_values }
-#     OPTIONAL MATCH (a:Author)-[w:WROTE]->(d)
-#     RETURN d, c, s, m, e, n, ne, a, w
-#     """
-
-
-#     return driver.execute_query(
-#         query,
-#         entity_values=entity_values,
-#         document_ids=document_ids,
-#         author_values=author_values,
-#         statement_values=statement_values,
-#         database_=database,
-#         routing_=RoutingControl.READ,
-#     )
 
 
 @st.cache_resource(ttl=3600)
@@ -291,6 +296,47 @@ def get_document_neighbors(document_id):
         )
 
         return result.to_eager_result()
+
+
+@st.cache_data(ttl=3600)
+def get_document_details(document_id):
+    """Fetch details of a document and its related documents via authors or normalized entities."""
+    
+    query_main = "MATCH (d:Document) WHERE elementId(d) = $document_id RETURN d.title AS title, d.doi AS doi"
+    
+    query_authors = """
+    MATCH (d1:Document) WHERE elementId(d1) = $document_id
+    MATCH (d1)<-[:WROTE]-(a:Author)-[:WROTE]->(d2:Document)
+    WHERE d1 <> d2
+    RETURN d2.title AS title, d2.doi AS doi, 'Author: ' + a.name AS reason
+    """
+    
+    query_entities = """
+    MATCH (d1:Document) WHERE elementId(d1) = $document_id
+    MATCH (d1)-[:CONTAINS]->(:Statement)-[:MENTIONS]->(:Entity)-[:NORMALIZED_TO]->(ne:NormalizedEntity)<-[:NORMALIZED_TO]-(:Entity)<-[:MENTIONS]-(:Statement)<-[:CONTAINS]-(d2:Document)
+    WHERE d1 <> d2
+    RETURN d2.title AS title, d2.doi AS doi, 'NormalizedEntity: ' + ne.value AS reason
+    """
+    
+    with driver.session(database=database) as session:
+        main = session.run(query_main, document_id=document_id).single()
+        if not main:
+            return None
+        
+        authors_res = session.run(query_authors, document_id=document_id)
+        entities_res = session.run(query_entities, document_id=document_id)
+        
+        related = []
+        for r in authors_res:
+            related.append({"title": r["title"], "doi": r["doi"], "reason": r["reason"]})
+        for r in entities_res:
+            related.append({"title": r["title"], "doi": r["doi"], "reason": r["reason"]})
+            
+        return {
+            "title": main["title"],
+            "doi": main["doi"],
+            "related": related
+        }
 
 @st.cache_resource(ttl=3600)
 def get_category_graph(category):
@@ -469,23 +515,12 @@ def on_node_click(node):
 
     labels = node.properties.get("labels", [])
 
-    if "Document" in labels:
-        st.session_state.pending_selected_document = node.id
-
-    elif "NormalizedEntity" in labels:
+    if "NormalizedEntity" in labels:
         normalized_entity = node.properties.get("value")
         if normalized_entity:
-            st.session_state.pending_selected_entity = normalized_entity
-
-    elif "Author" in labels:
-        author_name = node.properties.get("name")
-        if author_name:
-            st.session_state.pending_selected_author = author_name
-
-    elif "Statement" in labels:
-        statement_value = node.properties.get("value")
-        if statement_value:
-            st.session_state.pending_selected_statement = statement_value
+            st.session_state.pending_narrative_entity = normalized_entity
+            
+    
 
 
 def on_node_expand(node):
@@ -507,6 +542,16 @@ def on_node_expand(node):
 
     if node_id not in st.session_state.opened_node_ids:
         st.session_state.opened_node_ids.append(node_id)
+    
+    labels = node.properties.get("labels", [])
+    if "Document" in labels:
+        st.session_state.selected_document_id = node_id
+    else:
+        # Clear selected document if we expand something else
+        if "selected_document_id" in st.session_state:
+            del st.session_state.selected_document_id
+    
+    
 
 # ------------------------------------------------------------------------------------------------------------------------------------------------
 # Graph Styling
