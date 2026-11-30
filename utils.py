@@ -105,6 +105,7 @@ def get_statements(entity_value):
 
     RETURN DISTINCT
         elementId(s) AS statement_id,
+        elementId(d) AS document_id,
         s.value AS statement,
         d.title AS title,
         d.doi AS doi
@@ -118,6 +119,7 @@ def get_statements(entity_value):
         return [
             {   
                 "statement_id": record["statement_id"],
+                "document_id": record["document_id"],
                 "statement": record["statement"],
                 "title": record["title"],
                 "doi": record["doi"],
@@ -299,6 +301,19 @@ def get_document_neighbors(document_id):
 
 
 @st.cache_data(ttl=3600)
+def get_document_entities(document_id):
+    """Fetch all NormalizedEntities associated with a given document ID."""
+    query = """
+    MATCH (d:Document)-[:CONTAINS]->(:Statement)-[:MENTIONS]->(:Entity)-[:NORMALIZED_TO]->(ne:NormalizedEntity)
+    WHERE elementId(d) = $document_id
+    RETURN DISTINCT ne.value AS value
+    """
+    with driver.session(database=database) as session:
+        result = session.run(query, document_id=document_id)
+        return [record["value"] for record in result]
+
+
+@st.cache_data(ttl=3600)
 def get_document_details(document_id):
     """Fetch details of a document and its related documents via authors or normalized entities."""
     
@@ -308,14 +323,14 @@ def get_document_details(document_id):
     MATCH (d1:Document) WHERE elementId(d1) = $document_id
     MATCH (d1)<-[:WROTE]-(a:Author)-[:WROTE]->(d2:Document)
     WHERE d1 <> d2
-    RETURN d2.title AS title, d2.doi AS doi, 'Author: ' + a.name AS reason
+    RETURN elementId(d2) AS id, d2.title AS title, d2.doi AS doi, 'Author: ' + a.name AS reason
     """
     
     query_entities = """
     MATCH (d1:Document) WHERE elementId(d1) = $document_id
     MATCH (d1)-[:CONTAINS]->(:Statement)-[:MENTIONS]->(:Entity)-[:NORMALIZED_TO]->(ne:NormalizedEntity)<-[:NORMALIZED_TO]-(:Entity)<-[:MENTIONS]-(:Statement)<-[:CONTAINS]-(d2:Document)
-    WHERE d1 <> d2
-    RETURN d2.title AS title, d2.doi AS doi, 'NormalizedEntity: ' + ne.value AS reason
+    WHERE d1 <> d2 AND ne.value <> 'Podospora anserina'
+    RETURN elementId(d2) AS id, d2.title AS title, d2.doi AS doi, 'NormalizedEntity: ' + ne.value AS reason
     """
     
     with driver.session(database=database) as session:
@@ -326,11 +341,23 @@ def get_document_details(document_id):
         authors_res = session.run(query_authors, document_id=document_id)
         entities_res = session.run(query_entities, document_id=document_id)
         
-        related = []
+        related_dict = {}
         for r in authors_res:
-            related.append({"title": r["title"], "doi": r["doi"], "reason": r["reason"]})
+            doc_id = r["id"]
+            if doc_id not in related_dict:
+                related_dict[doc_id] = {"id": doc_id, "title": r["title"], "doi": r["doi"], "reasons": []}
+            related_dict[doc_id]["reasons"].append(r["reason"])
+            
         for r in entities_res:
-            related.append({"title": r["title"], "doi": r["doi"], "reason": r["reason"]})
+            doc_id = r["id"]
+            if doc_id not in related_dict:
+                related_dict[doc_id] = {"id": doc_id, "title": r["title"], "doi": r["doi"], "reasons": []}
+            related_dict[doc_id]["reasons"].append(r["reason"])
+            
+        related = []
+        for doc in related_dict.values():
+            doc["reason"] = ", ".join(doc["reasons"])
+            related.append(doc)
             
         return {
             "title": main["title"],

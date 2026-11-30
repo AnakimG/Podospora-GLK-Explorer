@@ -12,6 +12,7 @@ from utils import (
     get_category_description,
     get_category_graph,
     get_document_details,
+    get_document_entities,
     get_entity_cooccurrences,
     get_entity_graph,
     get_full_graph,
@@ -534,9 +535,12 @@ if st.session_state.explore_entities:
         entity_values = list(
             dict.fromkeys(
                 [graph_root_entity]
+                + [st.session_state.get("narrative_entity")]
                 + st.session_state.get("opened_normalized_entities", [])
             )
         )
+        # Remove None if narrative_entity is not yet set
+        entity_values = [e for e in entity_values if e]
 
         result = get_entity_graph(
         entity_values,
@@ -575,24 +579,46 @@ if st.session_state.explore_entities:
         print("Opened nodes:", st.session_state.get("opened_node_ids"))
         print("Current selection:", widget.selected)
 
-        # Select a Statement node requested from a statement card
-        if selecting_statement:
-            statement_id = st.session_state.pending_statement_id
-
+        # Select a node requested from a card (Statement, NormalizedEntity, or Document)
+        selecting_statement = "pending_statement_id" in st.session_state
+        selecting_entity = "pending_normalized_entity_value" in st.session_state
+        selecting_document = "pending_document_id" in st.session_state
+        
+        if selecting_statement or selecting_entity or selecting_document:
             # Create a fresh widget instance to discard stale browser selection
             st.session_state.graph_widget_version += 1
+            
+            if selecting_statement:
+                statement_id = st.session_state.pending_statement_id
+                widget.selected = type(widget.selected)(
+                    nodeIds=[str(statement_id)],
+                    relationshipIds=[]
+                )
+                del st.session_state.pending_statement_id
+            
+            elif selecting_entity:
+                entity_val = st.session_state.pending_normalized_entity_value
+                node_to_select = next(
+                    (n for n in VG.nodes if n.properties.get("value") == entity_val and "NormalizedEntity" in n.properties.get("labels", [])), 
+                    None
+                )
+                if node_to_select:
+                    widget.selected = type(widget.selected)(
+                        nodeIds=[str(node_to_select.id)],
+                        relationshipIds=[]
+                    )
+                del st.session_state.pending_normalized_entity_value
 
-            widget.selected = type(widget.selected)(
-                nodeIds=[str(statement_id)],
-                relationshipIds=[]
-            )
-
-            print("Programmatic selection:", widget.selected)
-
+            elif selecting_document:
+                document_id = st.session_state.pending_document_id
+                widget.selected = type(widget.selected)(
+                    nodeIds=[str(document_id)],
+                    relationshipIds=[]
+                )
+                del st.session_state.pending_document_id
+            
             # Reset previous event tracking
             st.session_state.last_processed_graph_event = None
-
-            del st.session_state.pending_statement_id
 
 
         # Display graph with a versioned key
@@ -641,11 +667,8 @@ if st.session_state.explore_entities:
 
                     # Double click: expand the neighborhood
                     elif event.type == "node_double_click":
-                        node_id = str(node.id)
-
-                        if node_id not in st.session_state.get("opened_node_ids", []):
-                            on_node_expand(node)
-                            st.rerun()
+                        on_node_expand(node)
+                        st.rerun()
 
 
     # Handle sidebar content based on whether a document or a normalized entity is selected
@@ -653,30 +676,24 @@ if st.session_state.explore_entities:
         if "selected_document_id" in st.session_state:
             doc_id = st.session_state.selected_document_id
             doc_details = get_document_details(doc_id)
+            associated_entities = get_document_entities(doc_id)
             
-            if doc_details:
-                st.subheader("Document Details")
-                st.markdown(f"**Title:** {doc_details['title']}")
-                if doc_details['doi']:
-                    doi_val = doc_details['doi'].strip()
-                    doi_url = doi_val if doi_val.startswith(("http://", "https://")) else f"https://doi.org/{doi_val}"
-                    st.markdown(f"[Open article via DOI ↗]({doi_url})")
-                
-                st.divider()
-                st.markdown("#### Related Documents")
-                if doc_details['related']:
-                    for rel in doc_details['related']:
-                        with st.container(border=True):
-                            st.markdown(f"**{rel['title']}**")
-                            st.caption(f"Linked via: {rel['reason']}")
-                            if rel['doi']:
-                                rel_doi_val = rel['doi'].strip()
-                                rel_doi_url = rel_doi_val if rel_doi_val.startswith(("http://", "https://")) else f"https://doi.org/{rel_doi_val}"
-                                st.markdown(f"[DOI ↗]({rel_doi_url})")
-                else:
-                    st.info("No related documents found.")
+            doc_title = doc_details['title'] if doc_details else "Unknown Document"
+            st.subheader(f"Associated Normalized Entities: {doc_title}")
+            if associated_entities:
+                for entity in associated_entities:
+                    if st.button(
+                        entity,
+                        key=f"doc_entity_{doc_id}_{entity}",
+                        use_container_width=True,
+                    ):
+                        st.session_state.narrative_entity = entity
+                        st.session_state.pending_normalized_entity_value = entity
+                        # Clear selected document to return to entity view
+                        del st.session_state.selected_document_id
+                        st.rerun()
             else:
-                st.error("Document details not found.")
+                st.info("No normalized entities associated with this document.")
         else:
             narrative_entity = st.session_state.narrative_entity
             statements = get_statements(narrative_entity)
@@ -734,262 +751,315 @@ if st.session_state.explore_entities:
                         
                         st.rerun()
 
-    # Ensure narrative_entity and statements are defined for the sections below
-    narrative_entity = st.session_state.narrative_entity
-    statements = get_statements(narrative_entity)
-
-# --------------------------------------------------------------------------------------------------
-# KNOWLEDGE STATEMENTS
-# --------------------------------------------------------------------------------------------------
-
-    st.subheader("Knowledge statements")
-
-    st.caption(
-        f"{len(statements)} statements associated with "
-        f"**{narrative_entity}**"
-    )
-
-    # Number of statements displayed initially
-    BATCH_SIZE = 5
-
-    # Reset the visible count when the selected entity changes
-    if st.session_state.get("statements_entity") != narrative_entity:
-        st.session_state.statements_entity = narrative_entity
-        st.session_state.visible_statements = BATCH_SIZE
-
-    visible_count = st.session_state.get(
-        "visible_statements", BATCH_SIZE
-    )
-
-    visible_statements = statements[:visible_count]
-
-    for i, item in enumerate(visible_statements):
-
-        with st.container(border=True):
-
-            # Main scientific statement
-            st.markdown(item["statement"] or "*Statement unavailable*")
-
-            col_source, col_button = st.columns([4, 1])
-
-            with col_source:
-                # Source article
-                title = item["title"] or "Untitled article"
-                st.caption(f"Source: {title}")
-            with col_button:
-                if st.button(
-                    "Show in graph",
-                    key=f"show_statement_{item['statement_id']}",
-                    help="Highlight this statement in the graph",
-                    use_container_width=True,
-                ):
-                    st.session_state.pending_statement_id = item["statement_id"]
-                    st.rerun()
-                    
-            # DOI link
-            doi = item["doi"]
-
-            if doi:
-                doi = doi.strip()
-                doi_url = (
-                    doi
-                    if doi.startswith(("http://", "https://"))
-                    else f"https://doi.org/{doi}"
-                )
-
+    if "selected_document_id" in st.session_state:
+        doc_id = st.session_state.selected_document_id
+        doc_details = get_document_details(doc_id)
+        
+        if doc_details:
+            st.subheader("Document Details")
+            st.markdown(f"**Title:** {doc_details['title']}")
+            if doc_details['doi']:
+                doi_val = doc_details['doi'].strip()
+                doi_url = doi_val if doi_val.startswith(("http://", "https://")) else f"https://doi.org/{doi_val}"
                 st.markdown(f"[Open article via DOI ↗]({doi_url})")
+            
+            st.divider()
+            st.markdown("#### Related Documents")
+            if doc_details['related']:
+                for rel in doc_details['related']:
+                    with st.container(border=True):
+                        if st.button(
+                            rel['title'],
+                            key=f"rel_doc_{rel['id']}",
+                            use_container_width=True,
+                        ):
+                            st.session_state.selected_document_id = rel['id']
+                            st.session_state.pending_document_id = rel['id']
+                            if "opened_node_ids" not in st.session_state:
+                                st.session_state.opened_node_ids = []
+                            if rel['id'] not in st.session_state.opened_node_ids:
+                                st.session_state.opened_node_ids.append(rel['id'])
+                            st.rerun()
+                        
+                        st.caption(f"Linked via: {rel['reason']}")
+                        if rel['doi']:
+                            rel_doi_val = rel['doi'].strip()
+                            rel_doi_url = rel_doi_val if rel_doi_val.startswith(("http://", "https://")) else f"https://doi.org/{rel_doi_val}"
+                            st.markdown(f"[DOI ↗]({rel_doi_url})")
+            else:
+                st.info("No related documents found.")
+        else:
+            st.error("Document details not found.")
+    else:
+        # Ensure narrative_entity and statements are defined for the sections below
+        narrative_entity = st.session_state.narrative_entity
+        statements = get_statements(narrative_entity)
 
-    if visible_count < len(statements):
+    # --------------------------------------------------------------------------------------------------
+    # KNOWLEDGE STATEMENTS
+    # --------------------------------------------------------------------------------------------------
 
-        remaining = len(statements) - visible_count
+        st.subheader("Knowledge statements")
 
-        if st.button(
-            f"Show 10 more statements ({remaining} remaining)",
-            key="show_more_statements",
-            use_container_width=True,
-        ):
-            st.session_state.visible_statements = min(
-                visible_count + BATCH_SIZE,
-                len(statements),
-            )
-            st.rerun()
+        st.caption(
+            f"{len(statements)} statements associated with "
+            f"**{narrative_entity}**"
+        )
 
-    elif statements:
-        st.caption("All statements are displayed.")
+        # Number of statements displayed initially
+        BATCH_SIZE = 5
+
+        # Reset the visible count when the selected entity changes
+        if st.session_state.get("statements_entity") != narrative_entity:
+            st.session_state.statements_entity = narrative_entity
+            st.session_state.visible_statements = BATCH_SIZE
+
+        visible_count = st.session_state.get(
+            "visible_statements", BATCH_SIZE
+        )
+
+        visible_statements = statements[:visible_count]
+
+        for i, item in enumerate(visible_statements):
+
+            with st.container(border=True):
+
+                # Main scientific statement
+                st.markdown(item["statement"] or "*Statement unavailable*")
+
+                col_source, col_button = st.columns([4, 1])
+
+                with col_source:
+                    # Source article
+                    title = item["title"] or "Untitled article"
+                    st.caption(f"Source: {title}")
+                with col_button:
+                    if st.button(
+                        "Show statement in graph",
+                        key=f"show_statement_{item['statement_id']}",
+                        help="Highlight this statement in the graph",
+                        use_container_width=True,
+                    ):
+                        st.session_state.pending_statement_id = item["statement_id"]
+                        st.rerun()
+                    
+                    if st.button(
+                        "Show source in graph",
+                        key=f"show_source_{item['statement_id']}",
+                        help="Highlight the source document in the graph",
+                        use_container_width=True,
+                    ):
+                        doc_id = item.get("document_id")
+                        if doc_id:
+                            st.session_state.pending_document_id = doc_id
+                            st.rerun()
+                        else:
+                            st.error("Source document ID not found. Please clear the app cache and try again.")
+                    
+                # DOI link
+                doi = item["doi"]
+
+                if doi:
+                    doi = doi.strip()
+                    doi_url = (
+                        doi
+                        if doi.startswith(("http://", "https://"))
+                        else f"https://doi.org/{doi}"
+                    )
+
+                    st.markdown(f"[Open article via DOI ↗]({doi_url})")
+
+        if visible_count < len(statements):
+
+            remaining = len(statements) - visible_count
+
+            if st.button(
+                f"Show 10 more statements ({remaining} remaining)",
+                key="show_more_statements",
+                use_container_width=True,
+            ):
+                st.session_state.visible_statements = min(
+                    visible_count + BATCH_SIZE,
+                    len(statements),
+                )
+                st.rerun()
+
+        elif statements:
+            st.caption("All statements are displayed.")
 
 
     
-# --------------------------------------------------------------------------------------------------
-# ENTITY COOCCURRENCE
-# --------------------------------------------------------------------------------------------------
+    # --------------------------------------------------------------------------------------------------
+    # ENTITY COOCCURRENCE
+    # --------------------------------------------------------------------------------------------------
 
-    st.subheader("Entity Co-occurrence")
+        st.subheader("Entity Co-occurrence")
 
-    st.caption(
-        f"Explore normalized entities that co-occur with "
-        f"**{narrative_entity}** in the same scientific articles."
-    )
-
-    cooccurrences = get_entity_cooccurrences(narrative_entity)
-
-    if not cooccurrences:
-        st.info("No co-occurrences found for this entity.")
-
-    else:
-        max_count = max(
-            item["shared_articles"] for item in cooccurrences
+        st.caption(
+            f"Explore normalized entities that co-occur with "
+            f"**{narrative_entity}** in the same scientific articles."
         )
 
-        # Filter
-        if max_count > 1:
-            min_articles = st.slider(
-                "Minimum number of shared articles",
-                min_value=1,
-                max_value=max_count,
-                value=1,
-                key="cooccurrence_threshold",
-            )
+        cooccurrences = get_entity_cooccurrences(narrative_entity)
+
+        if not cooccurrences:
+            st.info("No co-occurrences found for this entity.")
+
         else:
-            min_articles = 1
-
-        filtered_cooccurrences = [
-            item for item in cooccurrences
-            if item["shared_articles"] >= min_articles
-        ]
-
-        # Reset selection if the selected association is no longer available
-        association_key = f"cooccurrence_selected_{narrative_entity}"
-
-        available_entities = {
-            item["entity"] for item in filtered_cooccurrences
-        }
-
-        if st.session_state.get(association_key) not in available_entities:
-            st.session_state[association_key] = (
-                filtered_cooccurrences[0]["entity"]
-                if filtered_cooccurrences else None
+            max_count = max(
+                item["shared_articles"] for item in cooccurrences
             )
 
-        selected_association = st.session_state[association_key]
-
-        # Summary metrics
-        col1, col2, col3 = st.columns(3)
-
-        col1.metric(
-            "Associated entities",
-            len(filtered_cooccurrences),
-        )
-
-        col2.metric(
-            "Articles with selected entity",
-            len({
-                article["doi"] or article["title"]
-                for article in get_statements(narrative_entity)
-            }),
-        )
-
-        col3.metric(
-            "Most frequent co-occurrence",
-            max_count,
-            help="Maximum number of shared articles before filtering.",
-        )
-
-        st.divider()
-
-        # Two-column exploration layout
-        col_rank, col_articles = st.columns([1, 1.3], gap="large")
-
-        with col_rank:
-            st.markdown("#### Associated entities")
-            st.caption("Select an entity to inspect its shared articles.")
-
-            if not filtered_cooccurrences:
-                st.info("No associations match this filter.")
-
+            # Filter
+            if max_count > 1:
+                min_articles = st.slider(
+                    "Minimum number of shared articles",
+                    min_value=1,
+                    max_value=max_count,
+                    value=1,
+                    key="cooccurrence_threshold",
+                )
             else:
-                for item in filtered_cooccurrences:
-                    entity = item["entity"]
-                    count = item["shared_articles"]
-                    is_selected = entity == selected_association
+                min_articles = 1
 
-                    with st.container(border=True):
-                        col_select, col_add, col_count = st.columns([3, 1, 1])
+            filtered_cooccurrences = [
+                item for item in cooccurrences
+                if item["shared_articles"] >= min_articles
+            ]
 
-                        with col_select:
-                            if st.button(
-                                entity,
-                                key=f"cooccurrence_{narrative_entity}_{entity}",
-                                type="primary" if is_selected else "secondary",
-                                use_container_width=True,
-                            ):
-                                st.session_state[association_key] = entity
-                                st.rerun()
+            # Reset selection if the selected association is no longer available
+            association_key = f"cooccurrence_selected_{narrative_entity}"
 
-                        with col_add:
-                            if st.button(
-                                "➕",
-                                key=f"add_to_graph_{narrative_entity}_{entity}",
-                                help="Add this entity and its neighborhood to the graph",
-                                use_container_width=True,
-                            ):
-                                if "opened_normalized_entities" not in st.session_state:
-                                    st.session_state.opened_normalized_entities = []
-                                if entity not in st.session_state.opened_normalized_entities:
-                                    st.session_state.opened_normalized_entities.append(entity)
-                                st.rerun()
+            available_entities = {
+                item["entity"] for item in filtered_cooccurrences
+            }
 
-                        with col_count:
-                            st.markdown(
-                                f"**{count}**",
-                                help="Number of shared articles",
-                            )
-
-                        st.progress(
-                            count / max_count,
-                            text=f"{count} shared article(s)",
-                        )
-
-        with col_articles:
-            if selected_association:
-                shared_articles = get_shared_articles(
-                    narrative_entity,
-                    selected_association,
+            if st.session_state.get(association_key) not in available_entities:
+                st.session_state[association_key] = (
+                    filtered_cooccurrences[0]["entity"]
+                    if filtered_cooccurrences else None
                 )
 
-                st.markdown("#### Shared articles")
-                st.markdown(
-                    f"**{narrative_entity}** ↔ "
-                    f"**{selected_association}**"
-                )
+            selected_association = st.session_state[association_key]
 
-                st.caption(
-                    f"{len(shared_articles)} shared article(s)"
-                )
+            # Summary metrics
+            col1, col2, col3 = st.columns(3)
 
-                if not shared_articles:
-                    st.info("No shared articles found.")
+            col1.metric(
+                "Associated entities",
+                len(filtered_cooccurrences),
+            )
+
+            col2.metric(
+                "Articles with selected entity",
+                len({
+                    article["doi"] or article["title"]
+                    for article in get_statements(narrative_entity)
+                }),
+            )
+
+            col3.metric(
+                "Most frequent co-occurrence",
+                max_count,
+                help="Maximum number of shared articles before filtering.",
+            )
+
+            st.divider()
+
+            # Two-column exploration layout
+            col_rank, col_articles = st.columns([1, 1.3], gap="large")
+
+            with col_rank:
+                st.markdown("#### Associated entities")
+                st.caption("Select an entity to inspect its shared articles.")
+
+                if not filtered_cooccurrences:
+                    st.info("No associations match this filter.")
 
                 else:
-                    for article in shared_articles:
-                        title = article["title"] or "Untitled article"
-                        doi = article["doi"]
+                    for item in filtered_cooccurrences:
+                        entity = item["entity"]
+                        count = item["shared_articles"]
+                        is_selected = entity == selected_association
 
                         with st.container(border=True):
-                            st.markdown(f"**{title}**")
+                            col_select, col_add, col_count = st.columns([3, 1, 1])
 
-                            if doi:
-                                doi = doi.strip()
-                                doi_url = (
-                                    doi
-                                    if doi.startswith(("http://", "https://"))
-                                    else f"https://doi.org/{doi}"
-                                )
+                            with col_select:
+                                if st.button(
+                                    entity,
+                                    key=f"cooccurrence_{narrative_entity}_{entity}",
+                                    type="primary" if is_selected else "secondary",
+                                    use_container_width=True,
+                                ):
+                                    st.session_state[association_key] = entity
+                                    st.rerun()
 
+                            with col_add:
+                                if st.button(
+                                    "➕",
+                                    key=f"add_to_graph_{narrative_entity}_{entity}",
+                                    help="Add this entity and its neighborhood to the graph",
+                                    use_container_width=True,
+                                ):
+                                    if "opened_normalized_entities" not in st.session_state:
+                                        st.session_state.opened_normalized_entities = []
+                                    if entity not in st.session_state.opened_normalized_entities:
+                                        st.session_state.opened_normalized_entities.append(entity)
+                                    st.rerun()
+
+                            with col_count:
                                 st.markdown(
-                                    f"[Open article via DOI ↗]({doi_url})"
+                                    f"**{count}**",
+                                    help="Number of shared articles",
                                 )
-                            else:
-                                st.caption("DOI unavailable")
-            else:
-                st.info("Select an associated entity to view shared articles.")
+
+                            st.progress(
+                                count / max_count,
+                                text=f"{count} shared article(s)",
+                            )
+
+            with col_articles:
+                if selected_association:
+                    shared_articles = get_shared_articles(
+                        narrative_entity,
+                        selected_association,
+                    )
+
+                    st.markdown("#### Shared articles")
+                    st.markdown(
+                        f"**{narrative_entity}** ↔ "
+                        f"**{selected_association}**"
+                    )
+
+                    st.caption(
+                        f"{len(shared_articles)} shared article(s)"
+                    )
+
+                    if not shared_articles:
+                        st.info("No shared articles found.")
+
+                    else:
+                        for article in shared_articles:
+                            title = article["title"] or "Untitled article"
+                            doi = article["doi"]
+
+                            with st.container(border=True):
+                                st.markdown(f"**{title}**")
+
+                                if doi:
+                                    doi = doi.strip()
+                                    doi_url = (
+                                        doi
+                                        if doi.startswith(("http://", "https://"))
+                                        else f"https://doi.org/{doi}"
+                                    )
+
+                                    st.markdown(
+                                        f"[Open article via DOI ↗]({doi_url})"
+                                    )
+                                else:
+                                    st.caption("DOI unavailable")
+                else:
+                    st.info("Select an associated entity to view shared articles.")
             
