@@ -243,6 +243,42 @@ if "show_narrative" not in st.session_state:
 if "opened_node_ids" not in st.session_state:
     st.session_state.opened_node_ids = []
 
+# API Configuration in Sidebar
+with st.sidebar:
+    st.header("⚙️ API Configuration")
+    st.info("Configure your LLM provider below. All OpenAI-compatible APIs are supported.")
+    
+    api_key = st.text_input(
+        "API Key", 
+        value=st.session_state.get("api_key", ""), 
+        type="password",
+        help="Your API key for the LLM provider"
+    )
+    if api_key:
+        st.session_state.api_key = api_key
+
+    api_base = st.text_input(
+        "API Base URL", 
+        value=st.session_state.get("api_base", "https://openrouter.ai/api/v1"),
+        help="The base URL of the API (e.g., https://openrouter.ai/api/v1 or your provider's URL)"
+    )
+    if api_base:
+        st.session_state.api_base = api_base
+
+    api_model = st.text_input(
+        "Model Name", 
+        value=st.session_state.get("api_model", "openrouter/qwen/qwen3.5-9b"),
+        help="The exact model identifier. Use a provider prefix like 'openrouter/' or 'openai/' (e.g., 'openai/gpt-oss-120b')."
+    )
+    if api_model:
+        st.session_state.api_model = api_model
+    
+    st.divider()
+    if not api_key:
+        st.warning("⚠️ Please enter an API key to enable narrative generation.")
+    else:
+        st.success("✅ API configured")
+
 # --------------------------------------------------------------------------------------------------
 # AFFICHAGE GRAPHE COMPLET
 # --------------------------------------------------------------------------------------------------
