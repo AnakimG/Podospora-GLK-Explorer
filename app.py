@@ -11,11 +11,15 @@ from utils import (
     generate_cached_summary,
     get_category_description,
     get_category_graph,
+    get_document_authors,
     get_document_details,
     get_document_entities,
+    get_document_statements,
     get_entity_cooccurrences,
     get_entity_graph,
     get_full_graph,
+    get_author_full_network_ids,
+    get_author_paper_count,
     get_graph_stats,
     get_normalized_entities,
     get_shared_articles,
@@ -23,6 +27,7 @@ from utils import (
     get_top_normalized_entities,
     node_colors,
     on_node_click,
+    on_category_node_click,
     on_node_expand,
     style_full_graph,
     style_graph,
@@ -298,7 +303,10 @@ if not st.session_state.explore_entities:
 
         else:
             category = st.session_state.selected_category
-            result = get_category_graph(category)
+            result = get_category_graph(
+                category, 
+                expanded_node_ids=st.session_state.get("opened_node_ids", [])
+            )
             graph_title = categories_name[category]
             graph_key = f"category_graph_{category}"
         
@@ -331,11 +339,18 @@ if not st.session_state.explore_entities:
         )
 
         widget.on_node_event("double_click", on_node_expand)
+        widget.on_node_event("click", on_category_node_click)
 
         display_widget(
             widget,
             key=graph_key,
         )
+
+        # Handle node click events for the main graph to trigger UI updates
+        event = widget.last_event
+        if event is not None and event.type == "node_click":
+            st.rerun()
+
     
     with col_category:
         if st.session_state.selected_category is None:
@@ -364,6 +379,9 @@ if not st.session_state.explore_entities:
                     use_container_width=True,
                 ):
                     st.session_state.selected_category = category
+                    st.session_state.opened_node_ids = []
+                    if "clicked_document_id" in st.session_state:
+                        del st.session_state.clicked_document_id
                     st.rerun()
         else:
             st.subheader("")
@@ -393,6 +411,9 @@ if not st.session_state.explore_entities:
                                 ):
                                     st.session_state.explore_entities = True
                                     st.session_state.entity_selector = entity_name
+                                    st.session_state.opened_node_ids = []
+                                    if "selected_document_id" in st.session_state:
+                                        del st.session_state.selected_document_id
                                     if "opened_normalized_entities" not in st.session_state:
                                         st.session_state.opened_normalized_entities = []
                                     if entity_name not in st.session_state.opened_normalized_entities:
@@ -408,10 +429,56 @@ if not st.session_state.explore_entities:
 
 # Affichage description des categories, cette section n'est pas dans le col_graph donc pas à l'intérieur du else st.session_state.selected_category de la section col_category 
     if st.session_state.selected_category is not None:
-
         category = st.session_state.selected_category
 
+        if "clicked_document_id" in st.session_state:
+            clicked_doc_id = st.session_state.clicked_document_id
+            doc_details = get_document_details(clicked_doc_id)
+            
+            if doc_details:
+                st.markdown(f"### Document Interaction: {doc_details['title']}")
+                
+                col_stmts, col_auths = st.columns(2)
+                
+                with col_stmts:
+                    st.markdown("#### Associated Statements")
+                    statements = get_document_statements(clicked_doc_id)
+                    if statements:
+                        for stmt in statements:
+                            st.markdown(f"- {stmt}")
+                    else:
+                        st.info("No statements associated with this document.")
+                
+                with col_auths:
+                    st.markdown("#### Associated Authors")
+                    authors = get_document_authors(clicked_doc_id)
+                    if authors:
+                        for author in authors:
+                            paper_count = get_author_paper_count(author)
+                            with st.container(border=True):
+                                col_a, col_b = st.columns([3, 1])
+                                with col_a:
+                                    st.markdown(f"**{author}** ({paper_count} papers in graph)")
+                                with col_b:
+                                    if st.button("Show all papers", key=f"show_papers_{author}_{clicked_doc_id}"):
+                                        all_ids = get_author_full_network_ids(author)
+                                        if "opened_node_ids" not in st.session_state:
+                                            st.session_state.opened_node_ids = []
+                                        st.session_state.opened_node_ids.extend(all_ids)
+                                        # Remove duplicates
+                                        st.session_state.opened_node_ids = list(set(st.session_state.opened_node_ids))
+                                        st.rerun()
+                    else:
+                        st.info("No authors associated with this document.")
+                
+                if st.button("Close document interaction", key="close_doc_interaction"):
+                    del st.session_state.clicked_document_id
+                    st.rerun()
+            else:
+                st.error("Document details not found.")
+
         # Retrieve category description
+
         category_descriptions = get_category_description()
 
         description = category_descriptions.get(
@@ -488,6 +555,9 @@ if not st.session_state.explore_entities:
                     use_container_width=True,
                 ):
                     st.session_state.selected_category = category_id
+                    st.session_state.opened_node_ids = []
+                    if "clicked_document_id" in st.session_state:
+                        del st.session_state.clicked_document_id
                     st.rerun()
         
         if st.button(
@@ -497,6 +567,8 @@ if not st.session_state.explore_entities:
         ):
             st.session_state.selected_category = None
             st.session_state.opened_normalized_entities = []
+            if "clicked_document_id" in st.session_state:
+                del st.session_state.clicked_document_id
             st.rerun()
 
 

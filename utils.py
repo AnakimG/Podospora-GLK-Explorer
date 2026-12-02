@@ -128,7 +128,7 @@ def get_statements(entity_value):
         ]
 
 
-# @st.cache_resource(ttl=3600)
+@st.cache_resource(ttl=3600)
 def get_entity_graph(entity_values, expanded_node_ids=None):
 
     expanded_node_ids = expanded_node_ids or []
@@ -205,15 +205,12 @@ def get_entity_graph(entity_values, expanded_node_ids=None):
 @st.cache_resource(ttl=3600)
 def get_full_graph():
     """Fetch the entire graph data from the Neo4j database, including authors, documents, statements, entities, and normalized entities."""
-
     query = """
     MATCH (a:Author)-[w:WROTE]->(d:Document)-[c:CONTAINS]->(s:Statement)
           -[m:MENTIONS]->(e:Entity)
           -[n:NORMALIZED_TO]->(ne:NormalizedEntity)
-
     RETURN a, w, d, c, s, m, e, n, ne
     """
-
     return driver.execute_query(
         query,
         database_=database,
@@ -366,21 +363,30 @@ def get_document_details(document_id):
         }
 
 @st.cache_resource(ttl=3600)
-def get_category_graph(category):
-    """Fetch the graph data for a specific category from the Neo4j database, including authors,documents, statements, entities, and normalized entities associated with that category."""
+def get_category_graph(category, expanded_node_ids=None, author_name=None):
+    """Fetch the graph data for a specific category from the Neo4j database, including authors, documents, statements, entities, and normalized entities associated with that category.
+    If author_name is provided, also include all documents written by that author.
+    Also include any documents specified in expanded_node_ids.
+    """
+    expanded_node_ids = expanded_node_ids or []
 
     query = """
-    MATCH (a:Author)-[w:WROTE]->(d:Document {category: $category})
-    -[c:CONTAINS]->(s:Statement)
-    -[m:MENTIONS]->(e:Entity)
-    -[n:NORMALIZED_TO]->(ne:NormalizedEntity)
+    MATCH (a:Author)-[w:WROTE]->(d:Document)-[c:CONTAINS]->(s:Statement)
+          -[m:MENTIONS]->(e:Entity)
+          -[n:NORMALIZED_TO]->(ne:NormalizedEntity)
+    WHERE d.category = $category 
+       OR a.name = $author_name 
+       OR elementId(d) IN $expanded_node_ids
     
-    RETURN a, w, d, c, s, m, e, n, ne"""
+    RETURN d, c, s, m, e, n, ne, a, w
+    """
 
     with driver.session(database=database) as session:
         result = session.run(
             query,
             category=category,
+            author_name=author_name,
+            expanded_node_ids=expanded_node_ids,
         )
 
         return result.to_eager_result()
@@ -546,6 +552,22 @@ def on_node_click(node):
         normalized_entity = node.properties.get("value")
         if normalized_entity:
             st.session_state.pending_narrative_entity = normalized_entity
+
+
+def on_category_node_click(node):
+    """
+    Handle click events on graph nodes in the category exploration view.
+    """
+    if node is None or node.properties is None:
+        return
+
+    labels = node.properties.get("labels", [])
+
+    if "Document" in labels:
+        st.session_state.clicked_document_id = node.id
+    else:
+        if "clicked_document_id" in st.session_state:
+            del st.session_state.clicked_document_id
             
     
 
@@ -579,6 +601,62 @@ def on_node_expand(node):
             del st.session_state.selected_document_id
     
     
+
+@st.cache_data(ttl=3600)
+def get_document_statements(document_id):
+    """Fetch all statements associated with a given document ID."""
+    query = """
+    MATCH (d:Document)-[:CONTAINS]->(s:Statement)
+    WHERE elementId(d) = $document_id
+    RETURN s.value AS statement
+    """
+    with driver.session(database=database) as session:
+        result = session.run(query, document_id=document_id)
+        return [record["statement"] for record in result]
+
+
+@st.cache_data(ttl=3600)
+def get_document_authors(document_id):
+    """Fetch all authors who wrote a given document."""
+    query = """
+    MATCH (a:Author)-[:WROTE]->(d:Document)
+    WHERE elementId(d) = $document_id
+    RETURN a.name AS author_name
+    """
+    with driver.session(database=database) as session:
+        result = session.run(query, document_id=document_id)
+        return [record["author_name"] for record in result]
+
+
+@st.cache_data(ttl=3600)
+def get_author_paper_count(author_name):
+    """Count the number of documents written by a specific author."""
+    query = """
+    MATCH (a:Author {name: $author_name})-[:WROTE]->(d:Document)
+    RETURN count(DISTINCT d) AS paper_count
+    """
+    with driver.session(database=database) as session:
+        result = session.run(query, author_name=author_name).single()
+        return result["paper_count"] if result else 0
+
+
+@st.cache_data(ttl=3600)
+def get_author_full_network_ids(author_name):
+    """Fetch all node IDs in the path from an author to their normalized entities."""
+    query = """
+    MATCH (a:Author {name: $author_name})-[:WROTE]->(d:Document)-[:CONTAINS]->(s:Statement)-[:MENTIONS]->(e:Entity)-[:NORMALIZED_TO]->(ne:NormalizedEntity)
+    RETURN elementId(d) AS doc_id, elementId(s) AS stmt_id, elementId(e) AS ent_id, elementId(ne) AS ne_id
+    """
+    with driver.session(database=database) as session:
+        result = session.run(query, author_name=author_name)
+        ids = set()
+        for record in result:
+            ids.add(record["doc_id"])
+            ids.add(record["stmt_id"])
+            ids.add(record["ent_id"])
+            ids.add(record["ne_id"])
+        return list(ids)
+
 
 # ------------------------------------------------------------------------------------------------------------------------------------------------
 # Graph Styling
