@@ -373,6 +373,9 @@ if not st.session_state.explore_entities:
                     if node:
                         on_node_click(node)
                         if "pending_narrative_entity" in st.session_state:
+                            # Clear selected document to show the entity narrative
+                            if "selected_document_id" in st.session_state:
+                                del st.session_state.selected_document_id
                             st.rerun()
                 
                 elif event.type == "node_double_click":
@@ -829,8 +832,11 @@ if st.session_state.explore_entities:
                         on_node_click(node)
 
                         if "pending_narrative_entity" in st.session_state:
+                            # Clear selected document to show the entity narrative
+                            if "selected_document_id" in st.session_state:
+                                del st.session_state.selected_document_id
                             st.rerun()
-
+                    
                     # Double click: expand the neighborhood or switch to entity exploration
                     elif event.type == "node_double_click":
                         labels = node.properties.get("labels", [])
@@ -838,6 +844,9 @@ if st.session_state.explore_entities:
                             entity_name = node.properties.get("value", "")
                             st.session_state.explore_entities = True
                             st.session_state.pending_entity_selector = entity_name
+                            # Clear selected document to show the entity narrative/details
+                            if "selected_document_id" in st.session_state:
+                                del st.session_state.selected_document_id
                             st.session_state.opened_node_ids = []
                             if "opened_normalized_entities" not in st.session_state:
                                 st.session_state.opened_normalized_entities = []
