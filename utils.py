@@ -377,14 +377,22 @@ def get_document_details(document_id):
         }
 
 @st.cache_resource(ttl=3600)
-def get_category_graph(category):
+def get_category_graph(category, expanded_node_ids=None, author_name=None):
     """Fetch the graph data for a specific category from the Neo4j database, including authors, documents, statements, entities, and normalized entities associated with that category.
     If author_name is provided, also include all documents written by that author.
     Also include any documents specified in expanded_node_ids.
     """
+
+    expanded_node_ids = expanded_node_ids or []
+
     query = """
     MATCH (d:Document)
     WHERE d.category = $category
+       OR elementId(d) IN $expanded_node_ids
+        OR EXISTS {
+            MATCH (a:Author)-[:WROTE]->(d)
+            WHERE a.name = $author_name
+        }
 
     OPTIONAL MATCH (a:Author)-[w:WROTE]->(d)
     OPTIONAL MATCH (d)-[c:CONTAINS]->(s:Statement)
@@ -398,6 +406,8 @@ def get_category_graph(category):
         result = session.run(
             query,
             category=category,
+            expanded_node_ids=expanded_node_ids,
+            author_name=author_name
         )
 
         return result.to_eager_result()

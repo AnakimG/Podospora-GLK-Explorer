@@ -308,6 +308,8 @@ if not st.session_state.explore_entities:
             category = st.session_state.selected_category
             result = get_category_graph(
                 category,
+                expanded_node_ids=st.session_state.get("opened_node_ids", []),
+
             )
             graph_title = categories_name[category]
             graph_key = f"category_graph_{category}"
