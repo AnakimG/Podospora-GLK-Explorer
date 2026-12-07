@@ -840,21 +840,9 @@ if st.session_state.explore_entities:
                     # Double click: expand the neighborhood or switch to entity exploration
                     elif event.type == "node_double_click":
                         labels = node.properties.get("labels", [])
-                        if "NormalizedEntity" in labels:
-                            entity_name = node.properties.get("value", "")
-                            st.session_state.explore_entities = True
-                            st.session_state.pending_entity_selector = entity_name
-                            # Clear selected document to show the entity narrative/details
-                            if "selected_document_id" in st.session_state:
-                                del st.session_state.selected_document_id
-                            st.session_state.opened_node_ids = []
-                            if "opened_normalized_entities" not in st.session_state:
-                                st.session_state.opened_normalized_entities = []
-                            if entity_name not in st.session_state.opened_normalized_entities:
-                                st.session_state.opened_normalized_entities.append(entity_name)
-                        else:
+                        if "NormalizedEntity" not in labels:
                             on_node_expand(node)
-                        st.rerun()
+                            st.rerun()
 
 
     # Handle sidebar content based on whether a document or a normalized entity is selected
