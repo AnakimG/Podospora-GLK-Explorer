@@ -129,9 +129,10 @@ def get_statements(entity_value):
 
 
 @st.cache_resource(ttl=3600)
-def get_entity_graph(entity_values, expanded_node_ids=None):
+def get_entity_graph(entity_values, expanded_node_ids=None, expanded_authors=None):
 
     expanded_node_ids = expanded_node_ids or []
+    expanded_authors = expanded_authors or []
 
     query = """
     // Initial graph around selected normalized entities
@@ -191,12 +192,26 @@ def get_entity_graph(entity_values, expanded_node_ids=None):
         null AS expanded,
         null AS r,
         null AS neighbor
+
+    UNION
+
+    // Expanded paths for specific authors
+    MATCH (a:Author)-[w:WROTE]->(d:Document)-[c:CONTAINS]->(s:Statement)-[m:MENTIONS]->(e:Entity)-[n:NORMALIZED_TO]->(ne:NormalizedEntity)
+
+    WHERE a.name IN $expanded_authors
+
+    RETURN
+        d, c, s, m, e, n, ne, a, w,
+        null AS expanded,
+        null AS r,
+        null AS neighbor
     """
 
     return driver.execute_query(
         query,
         entity_values=entity_values,
         expanded_node_ids=expanded_node_ids,
+        expanded_authors=expanded_authors,
         database_=database,
         routing_=RoutingControl.READ,
     )
@@ -206,11 +221,10 @@ def get_entity_graph(entity_values, expanded_node_ids=None):
 def get_full_graph():
     """Fetch the entire graph data from the Neo4j database, including authors, documents, statements, entities, and normalized entities."""
     query = """
-    MATCH (a:Author)-[w:WROTE]->(d:Document)-[c:CONTAINS]->(s:Statement)
-          -[m:MENTIONS]->(e:Entity)
-          -[n:NORMALIZED_TO]->(ne:NormalizedEntity)
-    RETURN a, w, d, c, s, m, e, n, ne
+    MATCH p=()-[]->()
+    RETURN p
     """
+    
     return driver.execute_query(
         query,
         database_=database,
@@ -363,21 +377,20 @@ def get_document_details(document_id):
         }
 
 @st.cache_resource(ttl=3600)
-def get_category_graph(category, expanded_node_ids=None, author_name=None):
+def get_category_graph(category):
     """Fetch the graph data for a specific category from the Neo4j database, including authors, documents, statements, entities, and normalized entities associated with that category.
     If author_name is provided, also include all documents written by that author.
     Also include any documents specified in expanded_node_ids.
     """
-    expanded_node_ids = expanded_node_ids or []
-
     query = """
-    MATCH (a:Author)-[w:WROTE]->(d:Document)-[c:CONTAINS]->(s:Statement)
-          -[m:MENTIONS]->(e:Entity)
-          -[n:NORMALIZED_TO]->(ne:NormalizedEntity)
-    WHERE d.category = $category 
-       OR a.name = $author_name 
-       OR elementId(d) IN $expanded_node_ids
-    
+    MATCH (d:Document)
+    WHERE d.category = $category
+
+    OPTIONAL MATCH (a:Author)-[w:WROTE]->(d)
+    OPTIONAL MATCH (d)-[c:CONTAINS]->(s:Statement)
+    OPTIONAL MATCH (s)-[m:MENTIONS]->(e:Entity)
+    OPTIONAL MATCH (e)-[n:NORMALIZED_TO]->(ne:NormalizedEntity)
+
     RETURN d, c, s, m, e, n, ne, a, w
     """
 
@@ -385,8 +398,6 @@ def get_category_graph(category, expanded_node_ids=None, author_name=None):
         result = session.run(
             query,
             category=category,
-            author_name=author_name,
-            expanded_node_ids=expanded_node_ids,
         )
 
         return result.to_eager_result()
@@ -608,11 +619,11 @@ def get_document_statements(document_id):
     query = """
     MATCH (d:Document)-[:CONTAINS]->(s:Statement)
     WHERE elementId(d) = $document_id
-    RETURN s.value AS statement
+    RETURN elementId(s) AS id, s.value AS statement
     """
     with driver.session(database=database) as session:
         result = session.run(query, document_id=document_id)
-        return [record["statement"] for record in result]
+        return [record.data() for record in result]
 
 
 @st.cache_data(ttl=3600)

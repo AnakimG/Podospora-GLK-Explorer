@@ -248,6 +248,9 @@ if "show_narrative" not in st.session_state:
 if "opened_node_ids" not in st.session_state:
     st.session_state.opened_node_ids = []
 
+if "graph_widget_version" not in st.session_state:
+    st.session_state.graph_widget_version = 0
+
 # API Configuration in Sidebar
 with st.sidebar:
     st.header("⚙️ API Configuration")
@@ -304,8 +307,7 @@ if not st.session_state.explore_entities:
         else:
             category = st.session_state.selected_category
             result = get_category_graph(
-                category, 
-                expanded_node_ids=st.session_state.get("opened_node_ids", [])
+                category,
             )
             graph_title = categories_name[category]
             graph_key = f"category_graph_{category}"
@@ -333,23 +335,59 @@ if not st.session_state.explore_entities:
         VG.set_legend(nodes=legend)
         VG.show_legend(True)
 
+        # Check whether a Statement selection was requested
+        selecting_statement = "pending_statement_id" in st.session_state
+
         widget = VG.render_widget(
             width="100%",
             height="700px",
         )
 
-        widget.on_node_event("double_click", on_node_expand)
+        if selecting_statement:
+            st.session_state.graph_widget_version += 1
+            statement_id = st.session_state.pending_statement_id
+            widget.selected = type(widget.selected)(
+                nodeIds=[str(statement_id)],
+                relationshipIds=[]
+            )
+            del st.session_state.pending_statement_id
+
         widget.on_node_event("click", on_category_node_click)
 
         display_widget(
             widget,
-            key=graph_key,
+            key=f"{graph_key}_{st.session_state.graph_widget_version}",
         )
 
-        # Handle node click events for the main graph to trigger UI updates
+        # Handle node click and double-click events for the main graph to trigger UI updates
         event = widget.last_event
-        if event is not None and event.type == "node_click":
-            st.rerun()
+        if event is not None:
+            event_key = (event.type, str(event.id))
+            if event_key != st.session_state.get("last_processed_main_graph_event"):
+                st.session_state.last_processed_main_graph_event = event_key
+                
+                if event.type == "node_click":
+                    st.rerun()
+                
+                elif event.type == "node_double_click":
+                    node = next((n for n in VG.nodes if str(n.id) == str(event.id)), None)
+                    if node:
+                        labels = node.properties.get("labels", [])
+                        if "NormalizedEntity" in labels:
+                            entity_name = node.properties.get("value", "")
+                            st.session_state.explore_entities = True
+                            st.session_state.entity_selector = entity_name
+                            st.session_state.opened_node_ids = []
+                            if "selected_document_id" in st.session_state:
+                                del st.session_state.selected_document_id
+                            if "opened_normalized_entities" not in st.session_state:
+                                st.session_state.opened_normalized_entities = []
+                            if entity_name not in st.session_state.opened_normalized_entities:
+                                st.session_state.opened_normalized_entities.append(entity_name)
+                            st.rerun()
+                        else:
+                            on_node_expand(node)
+                            st.rerun()
 
     
     with col_category:
@@ -444,8 +482,17 @@ if not st.session_state.explore_entities:
                     st.markdown("#### Associated Statements")
                     statements = get_document_statements(clicked_doc_id)
                     if statements:
-                        for stmt in statements:
-                            st.markdown(f"- {stmt}")
+                        for stmt_data in statements:
+                            stmt_text = stmt_data["statement"]
+                            stmt_id = stmt_data["id"]
+                            with st.container(border=True):
+                                st.markdown(stmt_text)
+                                if st.button("Show statement in graph", key=f"show_stmt_{stmt_id}_{clicked_doc_id}"):
+                                    if "opened_node_ids" not in st.session_state:
+                                        st.session_state.opened_node_ids = []
+                                    st.session_state.opened_node_ids.append(stmt_id)
+                                    st.session_state.pending_statement_id = stmt_id
+                                    st.rerun()
                     else:
                         st.info("No statements associated with this document.")
                 
@@ -569,7 +616,7 @@ if not st.session_state.explore_entities:
             st.session_state.opened_normalized_entities = []
             if "clicked_document_id" in st.session_state:
                 del st.session_state.clicked_document_id
-            st.rerun()
+                st.rerun()
 
 
 # --------------------------------------------------------------------------------------------------
@@ -773,9 +820,20 @@ if st.session_state.explore_entities:
                         if "pending_narrative_entity" in st.session_state:
                             st.rerun()
 
-                    # Double click: expand the neighborhood
+                    # Double click: expand the neighborhood or switch to entity exploration
                     elif event.type == "node_double_click":
-                        on_node_expand(node)
+                        labels = node.properties.get("labels", [])
+                        if "NormalizedEntity" in labels:
+                            entity_name = node.properties.get("value", "")
+                            st.session_state.explore_entities = True
+                            st.session_state.entity_selector = entity_name
+                            st.session_state.opened_node_ids = []
+                            if "opened_normalized_entities" not in st.session_state:
+                                st.session_state.opened_normalized_entities = []
+                            if entity_name not in st.session_state.opened_normalized_entities:
+                                st.session_state.opened_normalized_entities.append(entity_name)
+                        else:
+                            on_node_expand(node)
                         st.rerun()
 
 
@@ -872,6 +930,48 @@ if st.session_state.explore_entities:
                 st.markdown(f"[Open article via DOI ↗]({doi_url})")
             
             st.divider()
+            col_stmts, col_auths = st.columns(2)
+            
+            with col_stmts:
+                st.markdown("#### Associated Statements")
+                statements = get_document_statements(doc_id)
+                if statements:
+                    for stmt_data in statements:
+                        stmt_text = stmt_data["statement"]
+                        stmt_id = stmt_data["id"]
+                        with st.container(border=True):
+                            st.markdown(stmt_text)
+                            if st.button("Show statement in graph", key=f"show_stmt_det_{stmt_id}_{doc_id}"):
+                                if "opened_node_ids" not in st.session_state:
+                                    st.session_state.opened_node_ids = []
+                                if stmt_id not in st.session_state.opened_node_ids:
+                                    st.session_state.opened_node_ids.append(stmt_id)
+                                st.session_state.pending_statement_id = stmt_id
+                                st.rerun()
+                else:
+                    st.info("No statements associated with this document.")
+            
+            with col_auths:
+                st.markdown("#### Associated Authors")
+                authors = get_document_authors(doc_id)
+                if authors:
+                    for author in authors:
+                        with st.container(border=True):
+                            col_name, col_btn = st.columns([3, 1])
+                            with col_name:
+                                paper_count = get_author_paper_count(author)
+                                st.markdown(f"**{author}** ({paper_count} papers)")
+                            with col_btn:
+                                if st.button("Show all papers", key=f"show_papers_det_{author}_{doc_id}"):
+                                    all_ids = get_author_full_network_ids(author)
+                                    if "opened_node_ids" not in st.session_state:
+                                        st.session_state.opened_node_ids = []
+                                    st.session_state.opened_node_ids.extend(all_ids)
+                                    st.session_state.opened_node_ids = list(set(st.session_state.opened_node_ids))
+                                    st.rerun()
+                else:
+                    st.info("No authors associated with this document.")
+            st.divider()
             st.markdown("#### Related Documents")
             if doc_details['related']:
                 for rel in doc_details['related']:
@@ -887,7 +987,7 @@ if st.session_state.explore_entities:
                                 st.session_state.opened_node_ids = []
                             if rel['id'] not in st.session_state.opened_node_ids:
                                 st.session_state.opened_node_ids.append(rel['id'])
-                            st.rerun()
+                                st.rerun()
                         
                         st.caption(f"Linked via: {rel['reason']}")
                         if rel['doi']:
