@@ -369,7 +369,11 @@ if not st.session_state.explore_entities:
                 st.session_state.last_processed_main_graph_event = event_key
                 
                 if event.type == "node_click":
-                    st.rerun()
+                    node = next((n for n in VG.nodes if str(n.id) == str(event.id)), None)
+                    if node:
+                        on_node_click(node)
+                        if "pending_narrative_entity" in st.session_state:
+                            st.rerun()
                 
                 elif event.type == "node_double_click":
                     node = next((n for n in VG.nodes if str(n.id) == str(event.id)), None)
@@ -378,7 +382,7 @@ if not st.session_state.explore_entities:
                         if "NormalizedEntity" in labels:
                             entity_name = node.properties.get("value", "")
                             st.session_state.explore_entities = True
-                            st.session_state.entity_selector = entity_name
+                            st.session_state.pending_entity_selector = entity_name
                             st.session_state.opened_node_ids = []
                             if "selected_document_id" in st.session_state:
                                 del st.session_state.selected_document_id
@@ -639,6 +643,11 @@ if st.session_state.explore_entities:
         st.session_state.opened_node_ids = []
         st.rerun()
 
+    # Handle a pending entity selector update from a graph double-click
+    if "pending_entity_selector" in st.session_state:
+        st.session_state.entity_selector = st.session_state.pending_entity_selector
+        del st.session_state.pending_entity_selector
+
     entities = get_normalized_entities()
 
     # Initialize entity selector state
@@ -828,7 +837,7 @@ if st.session_state.explore_entities:
                         if "NormalizedEntity" in labels:
                             entity_name = node.properties.get("value", "")
                             st.session_state.explore_entities = True
-                            st.session_state.entity_selector = entity_name
+                            st.session_state.pending_entity_selector = entity_name
                             st.session_state.opened_node_ids = []
                             if "opened_normalized_entities" not in st.session_state:
                                 st.session_state.opened_normalized_entities = []
