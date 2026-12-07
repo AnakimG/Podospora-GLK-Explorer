@@ -224,7 +224,11 @@ st.set_page_config(
 )
 
 st.title("Podospora GLK Explorer")
-st.write("Graph of literature knowledge exploration")
+st.markdown(
+    "Graph of literature knowledge exploration for the fungus "
+    "*Podospora anserina*, constructed using the "
+    "[GLK workflow](https://src.koda.cnrs.fr/AnakimGualdoni/GLK-workflow)."
+)
 
 try:
     check_neo4j_connection()
@@ -250,6 +254,8 @@ if "opened_node_ids" not in st.session_state:
 
 if "graph_widget_version" not in st.session_state:
     st.session_state.graph_widget_version = 0
+if "show_docs" not in st.session_state:
+    st.session_state.show_docs = False
 
 # API Configuration in Sidebar
 with st.sidebar:
@@ -286,6 +292,26 @@ with st.sidebar:
         st.warning("⚠️ Please enter an API key to enable narrative generation.")
     else:
         st.success("✅ API configured")
+
+    st.divider()
+    if st.button("📖 User Guide", use_container_width=True):
+        st.session_state.show_docs = not st.session_state.show_docs
+        st.rerun()
+
+
+# --------------------------------------------------------------------------------------------------
+# DOCUMENTATION VIEW
+# --------------------------------------------------------------------------------------------------
+
+if st.session_state.show_docs:
+    if st.button("Back to Explorer", use_container_width=True):
+        st.session_state.show_docs = False
+        st.rerun()
+    
+    with open("docs.md", "r", encoding="utf-8") as f:
+        st.markdown(f.read())
+    
+    st.stop()
 
 # --------------------------------------------------------------------------------------------------
 # AFFICHAGE GRAPHE COMPLET
